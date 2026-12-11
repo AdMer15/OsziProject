@@ -94,9 +94,7 @@ int main(void)
   MX_USART2_UART_Init();
   MX_SPI1_Init();
   /* USER CODE BEGIN 2 */
-  AppScope_Init();
-
-
+  AppScope_Init();   /* startet auch ADC, Timer und Drehgeber (scope_hw.c) */
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -104,9 +102,9 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-	    AppScope_Loop();
 
     /* USER CODE BEGIN 3 */
+    AppScope_Loop();
   }
   /* USER CODE END 3 */
 }

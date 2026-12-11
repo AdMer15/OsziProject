@@ -6,101 +6,69 @@
  */
 
 #include "scope_wave.h"
-#include "scope_layout.h"
 #include "scope_config.h"
-#include "tft_port.h"
-#include <math.h>
+#include "ili9341.h"
 
-#define LUT_SIZE 256
+/* Das Display erwartet RGB565 mit hoeherwertigem Byte zuerst */
+#define SWAP16(c) ((uint16_t)(((c) >> 8) | ((c) << 8)))
 
-static uint16_t sin_lut[LUT_SIZE];
+static uint16_t col[SCOPE_WAVE_H];
 
-static ScopeChannelCfg chcfg[SCOPE_MAX_CH];
-
-static uint16_t sample_ch[SCOPE_MAX_CH];
-static int32_t  last_x;
-static int32_t  last_y[SCOPE_MAX_CH];
-static uint32_t tick;
-
-static int32_t map_y(uint16_t v, int16_t y_offset)
+int16_t ScopeWave_AdcToRow(int32_t adc)
 {
-    int32_t gh = scope_grid_h();
-    int32_t y = SCOPE_GRID_TOP + gh - (int32_t)((uint32_t)v * (uint32_t)gh / SCOPE_ADC_MAX);
-    y += y_offset;
-    if(y < SCOPE_GRID_TOP) y = SCOPE_GRID_TOP;
-    if(y > SCOPE_GRID_BOTTOM) y = SCOPE_GRID_BOTTOM;
-    return y;
+    int32_t r;
+    if (adc < 0) adc = 0;
+    if (adc > SCOPE_ADC_MAX) adc = SCOPE_ADC_MAX;
+    r = (SCOPE_WAVE_H - 1) - (adc * (SCOPE_WAVE_H - 1) + SCOPE_ADC_MAX / 2) / SCOPE_ADC_MAX;
+    return (int16_t)r;
 }
 
-void ScopeWave_Init(void)
+static void span(int16_t a, int16_t b, uint16_t c)
 {
-    for(int32_t i=0;i<LUT_SIZE;i++){
-        float s = sinf(2.0f * 3.1415926f * (float)i / (float)LUT_SIZE);
-        float n = (s + 1.0f) * 0.5f;
-        sin_lut[i] = (uint16_t)(n * (float)SCOPE_ADC_MAX);
-    }
-
-    chcfg[0].color = SCOPE_CH1_COLOR;
-    chcfg[0].y_offset = 0;
-    chcfg[0].vdiv_mV = 1000;
-
-    chcfg[1].color = SCOPE_CH2_COLOR;
-    chcfg[1].y_offset = 0;
-    chcfg[1].vdiv_mV = 100;
-
-    ScopeWave_Reset();
+    if (a > b) { int16_t t = a; a = b; b = t; }
+    if (a < 0) a = 0;
+    if (b > SCOPE_WAVE_H - 1) b = SCOPE_WAVE_H - 1;
+    for (int16_t i = a; i <= b; i++) col[i] = c;
 }
 
-void ScopeWave_SetChannelCfg(uint8_t ch, ScopeChannelCfg cfg)
+void ScopeWave_DrawFrame(const int16_t y[2][SCOPE_WAVE_W], uint8_t mask,
+                         int16_t trig_row, uint16_t trig_color)
 {
-    if(ch >= SCOPE_MAX_CH) return;
-    chcfg[ch] = cfg;
-}
+    const int32_t dx = (SCOPE_WAVE_W - 1) / SCOPE_DIV_X;   /* 30 px pro Teilung */
+    const int32_t dy = (SCOPE_WAVE_H - 1) / SCOPE_DIV_Y;   /* 25 px pro Teilung */
+    const uint16_t bg   = SWAP16(SCOPE_BG);
+    const uint16_t grid = SWAP16(SCOPE_GRID);
+    const uint16_t bold = SWAP16(SCOPE_GRID_BOLD);
+    const uint16_t c1   = SWAP16(SCOPE_CH1_COLOR);
+    const uint16_t c2   = SWAP16(SCOPE_CH2_COLOR);
+    const uint16_t ct   = SWAP16(trig_color);
 
-void ScopeWave_Reset(void)
-{
-    last_x = SCOPE_GRID_LEFT;
-    for(uint8_t ch=0; ch<SCOPE_MAX_CH; ch++){
-        last_y[ch] = map_y(0, chcfg[ch].y_offset);
-        sample_ch[ch] = 0;
-    }
-    tick = 0;
-}
-
-void ScopeWave_PushSample(uint8_t ch, uint16_t sample)
-{
-    if(ch >= SCOPE_MAX_CH) return;
-    sample_ch[ch] = sample;
-}
-
-static uint16_t test_signal(uint32_t t, uint8_t ch)
-{
-    uint32_t idx = (t + (ch ? LUT_SIZE/4 : 0)) % LUT_SIZE;
-    return sin_lut[idx];
-}
-
-void ScopeWave_RenderStep(void)
-{
-    int32_t width = scope_grid_w();
-    int32_t x = SCOPE_GRID_LEFT + (int32_t)(tick % (uint32_t)width);
-
-    if(x == SCOPE_GRID_LEFT){
-        for(uint8_t ch=0; ch<SCOPE_MAX_CH; ch++){
-            uint16_t v = test_signal(tick, ch);
-            int32_t y = map_y(v, chcfg[ch].y_offset);
-            last_y[ch] = y;
+    for (int32_t x = 0; x < SCOPE_WAVE_W; x++) {
+        /* Hintergrund und Raster */
+        if (x % dx == 0) {
+            uint16_t g = (x == (SCOPE_WAVE_W - 1) / 2) ? bold : grid;
+            for (int32_t r = 0; r < SCOPE_WAVE_H; r++) col[r] = g;
+        } else {
+            for (int32_t r = 0; r < SCOPE_WAVE_H; r++) col[r] = bg;
+            for (int32_t r = 0; r < SCOPE_WAVE_H; r += dy)
+                col[r] = (r == (SCOPE_WAVE_H - 1) / 2) ? bold : grid;
+            /* Feinteilung auf den Mittellinien */
+            if (x % (dx / 5) == 0) {
+                int32_t m = (SCOPE_WAVE_H - 1) / 2;
+                col[m - 1] = bold; col[m + 1] = bold;
+            }
         }
-        last_x = x;
-    }
+        if (((SCOPE_WAVE_W - 1) / 2) == x) {
+            for (int32_t r = 0; r < SCOPE_WAVE_H; r += dy / 5) col[r] = bold;
+        }
 
-    for(uint8_t ch=0; ch<SCOPE_MAX_CH; ch++){
-        uint16_t v = test_signal(tick, ch);
-        int32_t y = map_y(v, chcfg[ch].y_offset);
-        TFT_DrawLine(last_x, last_y[ch], x, y, chcfg[ch].color);
-        last_y[ch] = y;
-    }
+        /* Trigger-Pegel als kleines Dreieck am linken Rand */
+        if (x < 5 && trig_row >= 0) span(trig_row - (4 - x), trig_row + (4 - x), ct);
 
-    last_x = x;
-    tick++;
+        /* Kurven: senkrechte Linie vom vorigen zum aktuellen Punkt */
+        if (mask & 0x02) span(x ? y[1][x - 1] : y[1][0], y[1][x], c2);
+        if (mask & 0x01) span(x ? y[0][x - 1] : y[0][0], y[0][x], c1);
+
+        ILI9341_DrawImage(SCOPE_GRID_LEFT + x, SCOPE_GRID_TOP, 1, SCOPE_WAVE_H, col);
+    }
 }
-

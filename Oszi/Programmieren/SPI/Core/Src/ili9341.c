@@ -265,7 +265,7 @@ void ILI9341_DrawPixel (uint16_t x, uint16_t y, uint16_t color)
 
     ILI9341_Select();
 
-    ILI9341_SetAddressWindow(x, y, x+1, y+1);
+    ILI9341_SetAddressWindow(x, y, x, y);
     uint8_t data[] = { color >> 8, color & 0xFF };
     ILI9341_WriteData(data, sizeof(data));
 
@@ -277,7 +277,15 @@ void ILI9341_DrawPixel (uint16_t x, uint16_t y, uint16_t color)
 //----------------------------------------------------------------------
 static void ILI9341_WriteChar (uint16_t x, uint16_t y, char ch, FontDef font, uint16_t color, uint16_t bgcolor)
 {
-    uint32_t i, b, j;
+    // Ganzes Zeichen in einen Puffer schreiben und in einem SPI-Transfer senden
+    // (vorher: ein HAL_SPI_Transmit pro Pixel)
+    static uint8_t buf[16 * 26 * 2];
+    uint32_t i, b, j, k = 0;
+
+    if ((uint32_t)font.width * font.height * 2U > sizeof(buf))
+    {
+        return;
+    }
 
     ILI9341_SetAddressWindow(x, y, x+font.width-1, y+font.height-1);
 
@@ -287,18 +295,12 @@ static void ILI9341_WriteChar (uint16_t x, uint16_t y, char ch, FontDef font, ui
 
         for (j = 0; j < font.width; j++)
 		{
-            if ((b << j) & 0x8000)
-			{
-                uint8_t data[] = { color >> 8, color & 0xFF };
-                ILI9341_WriteData(data, sizeof(data));
-            }
-			else
-			{
-                uint8_t data[] = { bgcolor >> 8, bgcolor & 0xFF };
-                ILI9341_WriteData(data, sizeof(data));
-            }
+            uint16_t c = ((b << j) & 0x8000) ? color : bgcolor;
+            buf[k++] = c >> 8;
+            buf[k++] = c & 0xFF;
         }
     }
+    ILI9341_WriteData(buf, k);
 }
 //----------------------------------------------------------------------
 
@@ -360,14 +362,20 @@ void ILI9341_FillRectangle (uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint
     ILI9341_Select();
     ILI9341_SetAddressWindow(x, y, x+w-1, y+h-1);
 
-    uint8_t data[] = { color >> 8, color & 0xFF };
+    // Mit einem Zeilenpuffer senden statt einem SPI-Transfer pro Pixel
+    static uint8_t line[2 * 64];
+    uint32_t total = (uint32_t)w * h;
+    for (uint32_t i = 0; i < sizeof(line); i += 2)
+    {
+        line[i] = color >> 8;
+        line[i + 1] = color & 0xFF;
+    }
     HAL_GPIO_WritePin(ILI9341_DC_GPIO_port, ILI9341_DC_pin, GPIO_PIN_SET);
-    for (y = h; y > 0; y--)
-	{
-        for(x = w; x > 0; x--)
-		{
-            HAL_SPI_Transmit(&ILI9341_SPI_PORT, data, sizeof(data), HAL_MAX_DELAY);
-        }
+    while (total > 0)
+    {
+        uint32_t n = total > 64 ? 64 : total;
+        HAL_SPI_Transmit(&ILI9341_SPI_PORT, line, (uint16_t)(n * 2), HAL_MAX_DELAY);
+        total -= n;
     }
 
     ILI9341_Unselect();
